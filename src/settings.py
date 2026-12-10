@@ -64,8 +64,6 @@ FIELDS: List[Field] = [
     Field("rate_limit_delay", "float", 1.5, "instagram", "Pausa tra richieste (s)",
           "Media con ±30% di variazione. Valori bassi aumentano il rischio di blocchi temporanei.",
           env="RATE_LIMIT_DELAY", min=0, max=60),
-    Field("headless", "bool", True, "instagram", "Browser invisibile",
-          "Disattiva per vedere la finestra di Chromium durante lo scraping."),
     Field("output_dir", "str", "./dataset", "instagram", "Cartella dataset",
           "Ogni profilo finisce in una sottocartella con il suo nome.", env="OUTPUT_DIR"),
 

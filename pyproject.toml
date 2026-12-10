@@ -21,7 +21,6 @@ keywords = [
     "scraping",
     "ai",
     "machine-learning",
-    "playwright",
     "ollama"
 ]
 classifiers = [
@@ -35,10 +34,9 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
-    "Topic :: Internet :: WWW/HTTP :: Browsers"
+    "Topic :: Internet :: WWW/HTTP"
 ]
 dependencies = [
-    "playwright>=1.40.0",
     "pillow>=10.0.0",
     "python-dotenv>=1.0.0",
     "rich>=13.0.0",
@@ -56,6 +54,7 @@ dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
     "httpx>=0.27.0",
+    "playwright>=1.40.0",
     "black>=23.0.0",
     "isort>=5.12.0",
     "mypy>=1.0.0",

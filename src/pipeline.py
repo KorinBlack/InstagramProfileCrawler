@@ -2,7 +2,7 @@
 Dataset pipeline shared by the CLI and the web GUI.
 
 Per profile, in <output_dir>/<username>/:
-    1. scrape   - posts (all pages), highlights, stories, one browser for everything
+    1. scrape   - posts (all pages), highlights, stories, one API session for everything
     2. download - parallel, skips files already on disk (filenames are media ids)
     3. dedupe   - exact duplicates moved to _rejected/
     4. filter   - Visual AI; rejected images moved to _rejected/ with the reason
@@ -388,7 +388,7 @@ def process_profile(scraper: InstagramScraper, username: str, settings: Dict[str
 def run(settings: Dict[str, Any], usernames: List[str], session_id: str,
         ctx: Optional[RunContext] = None) -> Dict[str, Any]:
     """
-    Run the whole pipeline for a list of usernames with one browser.
+    Run the whole pipeline for a list of usernames with one API session.
 
     Returns {"status": "ok" | "partial" | "failed" | "cancelled", "profiles": [...], "error": str}.
     """
@@ -409,7 +409,6 @@ def run(settings: Dict[str, Any], usernames: List[str], session_id: str,
     try:
         with InstagramClient(session_id,
                              rate_limit_delay=settings["rate_limit_delay"],
-                             headless=settings["headless"],
                              log=ctx.log,
                              should_stop=ctx.stopped) as ig:
             ctx.log("🔐 Verifica sessione Instagram...")

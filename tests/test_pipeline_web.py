@@ -4,6 +4,7 @@ No network and no browser: Instagram and the model are faked.
 """
 
 import io
+import threading
 import time
 
 import pytest
@@ -64,8 +65,8 @@ class TestSettings:
         assert r["engine"] == {"value": "ollama", "source": "default"}
 
     def test_clean_overrides(self):
-        cleaned = settings_mod.clean_overrides({"max_posts": "12", "unknown": 1, "headless": "false"})
-        assert cleaned == {"max_posts": 12, "headless": False}
+        cleaned = settings_mod.clean_overrides({"max_posts": "12", "unknown": 1, "include_stories": "false"})
+        assert cleaned == {"max_posts": 12, "include_stories": False}
         with pytest.raises(ValueError):
             settings_mod.clean_overrides({"min_confidence": 3})
 
@@ -110,21 +111,17 @@ class FakeClient:
                 return response(path) if callable(response) else response
         raise InstagramError(f"no route for {path}")
 
-    def page_html(self, url):
-        self.calls.append(url)
-        return '<a href="/stories/highlights/555/">x</a><a href="/stories/highlights/555/">x</a>'
+
+PROFILE = {"user": {"pk": "42", "username": "nasa", "media_count": 5, "follower_count": 9, "is_private": False}}
 
 
-PROFILE = {"data": {"user": {"id": "42", "username": "nasa", "edge_owner_to_timeline_media": {"count": 5}}}}
-
-
-def feed_routes():
+def feed_routes(profile=PROFILE):
     page1 = {"items": [image_item(1), image_item(2)], "more_available": True, "next_max_id": "c1"}
     page2 = {"items": [image_item(3)], "more_available": False}
     return [
-        ("/api/v1/users/web_profile_info/", PROFILE),
-        ("/api/v1/feed/user/nasa/username/", page1),
-        ("/api/v1/feed/user/42/?count=33&max_id=c1", page2),
+        ("/api/v1/users/nasa/usernameinfo/", profile),
+        ("/api/v1/feed/user/42/?count=33&max_id=c1", page2),  # before page 1: prefixes match
+        ("/api/v1/feed/user/42/?count=33", page1),
     ]
 
 
@@ -162,18 +159,37 @@ class TestScraper:
         reels_calls = [c for c in client.calls if "reels_media" in c]
         assert len(reels_calls) == 1 and "highlight:7" in reels_calls[0] and "highlight:8" in reels_calls[0]
 
-    def test_highlight_tray_falls_back_to_profile_html(self):
-        routes = feed_routes() + [
-            ("/api/v1/highlights/", InstagramError("HTTP 400")),
-            ("/api/v1/feed/reels_media/", {"reels": {"highlight:555": {"items": [image_item(5)]}}}),
-        ]
+    def test_profile_fields_from_the_app_api(self):
+        client = FakeClient(feed_routes())
+        out = InstagramScraper(client, log=lambda m: None).scrape(
+            "nasa", ScrapeOptions(include_posts=False, include_highlights=False))
+        assert out["profile"] == {"id": "42", "username": "nasa", "full_name": "", "is_private": False,
+                                  "followed_by_viewer": False, "posts_count": 5, "followers": 9}
+        assert not any("friendships" in c for c in client.calls)  # public: no extra call
+
+    def test_private_profile_checks_whether_it_is_followed(self):
+        private = {"user": {**PROFILE["user"], "is_private": True}}
+        logs = []
+        client = FakeClient(feed_routes(private) + [("/api/v1/friendships/show/42/", {"following": False})])
+        out = InstagramScraper(client, log=logs.append).scrape(
+            "nasa", ScrapeOptions(include_posts=False, include_highlights=False))
+        assert out["profile"]["followed_by_viewer"] is False
+        assert any("Private profile not followed" in m for m in logs)
+
+    def test_unknown_profile(self):
+        client = FakeClient([("/api/v1/users/", InstagramError("Not found: /api/v1/users/nope/usernameinfo/"))])
+        with pytest.raises(InstagramError, match="Profile @nope not found"):
+            InstagramScraper(client, log=lambda m: None).scrape("nope", ScrapeOptions())
+
+    def test_current_stories(self):
+        routes = feed_routes() + [("/api/v1/feed/user/42/story/", {"reel": {"items": [image_item(60)]}})]
         out = InstagramScraper(FakeClient(routes), log=lambda m: None).scrape(
-            "nasa", ScrapeOptions(include_posts=False))
-        assert [r.filename for r in out["media"]] == ["highlight_5.jpg"]
+            "nasa", ScrapeOptions(include_posts=False, include_highlights=False, include_stories=True))
+        assert [r.filename for r in out["media"]] == ["story_60.jpg"]
 
     def test_failing_section_does_not_lose_the_others(self):
         routes = [
-            ("/api/v1/users/web_profile_info/", PROFILE),
+            ("/api/v1/users/nasa/usernameinfo/", PROFILE),
             ("/api/v1/feed/user/", InstagramError("HTTP 500 after 3 retries")),
             ("/api/v1/highlights/42/", {"tray": [{"id": "highlight:7"}]}),
             ("/api/v1/feed/reels_media/", {"reels": {"highlight:7": {"items": [image_item(70)]}}}),
@@ -221,6 +237,7 @@ def fake_cdn(monkeypatch):
     """requests.Session.get returns a JPEG whose colour comes from the URL ('dup' -> same bytes)."""
     colors = iter(["red", "green", "blue", "yellow", "white", "black", "orange", "purple"])
     cache = {}
+    lock = threading.Lock()  # the downloader calls get() from 4 threads at once
 
     class Resp:
         def __init__(self, content):
@@ -231,9 +248,10 @@ def fake_cdn(monkeypatch):
 
     def get(self, url, timeout=None):
         key = "dup" if "dup" in url else url
-        if key not in cache:
-            cache[key] = jpeg_bytes(next(colors))
-        return Resp(cache[key])
+        with lock:
+            if key not in cache:
+                cache[key] = jpeg_bytes(next(colors))
+            return Resp(cache[key])
 
     monkeypatch.setattr(pipeline.requests.Session, "get", get)
 

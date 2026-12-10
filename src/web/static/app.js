@@ -1268,7 +1268,7 @@ async function viewHome() {
       <section class="panel" aria-labelledby="h-flow">
         <div class="panel-head"><h2 id="h-flow">Come funziona</h2><div class="right">Ogni avvio esegue questi passi per ciascun profilo del job</div></div>
         <ol class="flow">
-          <li><span class="n">01</span><span class="t">Scraping</span><span class="d">Un solo Chromium con la tua sessione legge post, caroselli e storie in evidenza, con pause tra le richieste.</span></li>
+          <li><span class="n">01</span><span class="t">Scraping</span><span class="d">Con la tua sessione e le API dell'app Android legge post, caroselli e storie in evidenza, con pause tra le richieste.</span></li>
           <li><span class="n">02</span><span class="t">Download</span><span class="d">Immagini alla massima risoluzione, in parallelo. Quelle già presenti vengono saltate.</span></li>
           <li><span class="n">03</span><span class="t">Duplicati</span><span class="d">Le copie identiche vanno in <span class="mono">_rejected</span>; resta la prima.</span></li>
           <li><span class="n">04</span><span class="t">Filtro</span><span class="opt-label">facoltativo</span><span class="d">Il modello scarta ciò che non rispetta il tuo criterio e annota il motivo.</span></li>

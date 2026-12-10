@@ -1,17 +1,16 @@
 """
 Instagram scraper - posts (all pages), story highlights and current stories.
 
-Every network call goes through one InstagramClient (one browser for the whole run).
-API endpoints are tried first; the original HTML-parsing method is kept as a fallback
-for highlights, so nothing that worked before is lost.
+Every network call goes through one InstagramClient (one HTTP session for the whole run), on the
+Android app's endpoints: users/<name>/usernameinfo, feed/user/<id>, highlights/<id>/highlights_tray,
+feed/reels_media and feed/user/<id>/story.
 """
 
-import json
-import re
 from dataclasses import asdict, dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
+from urllib.parse import quote
 
-from .client import InstagramClient, InstagramError
+from .client import InstagramClient, InstagramError, SessionInvalid
 
 # media_type values used by the Instagram API
 MEDIA_IMAGE = 1
@@ -123,11 +122,26 @@ class InstagramScraper:
     # ------------------------------------------------------------------ #
 
     def get_profile(self, username: str) -> Dict[str, Any]:
-        data = self.client.api_get(f"/api/v1/users/web_profile_info/?username={username}")
-        user = (data.get("data") or {}).get("user")
-        if not user:
+        try:
+            data = self.client.api_get(f"/api/v1/users/{quote(username)}/usernameinfo/")
+        except InstagramError as e:
+            if str(e).startswith("Not found"):
+                raise InstagramError(f"Profile @{username} not found") from e
+            raise
+        user = data.get("user")
+        if not user or not user.get("pk"):
             raise InstagramError(f"Profile @{username} not found")
         return user
+
+    def is_followed(self, user_id: str) -> bool:
+        try:
+            data = self.client.api_get(f"/api/v1/friendships/show/{user_id}/")
+        except SessionInvalid:
+            raise
+        except InstagramError as e:
+            self.log(f"  ⚠ could not check whether the profile is followed ({e})")
+            return False
+        return bool(data.get("following"))
 
     # ------------------------------------------------------------------ #
     # Posts (paginated)
@@ -144,21 +158,10 @@ class InstagramScraper:
             if self.should_stop():
                 return
             page += 1
-            if page == 1:
-                # The web app's own first call (and the one the original code used)
-                path = f"/api/v1/feed/user/{username}/username/?count={opts.page_size}"
-            else:
-                path = f"/api/v1/feed/user/{user_id}/?count={opts.page_size}&max_id={max_id}"
-
-            try:
-                feed = self.client.api_get(path)
-            except InstagramError as e:
-                if page > 1:
-                    # Fallback: same endpoint as page 1, with the cursor
-                    feed = self.client.api_get(
-                        f"/api/v1/feed/user/{username}/username/?count={opts.page_size}&max_id={max_id}")
-                else:
-                    raise e
+            path = f"/api/v1/feed/user/{user_id}/?count={opts.page_size}"
+            if max_id:
+                path += f"&max_id={quote(max_id)}"
+            feed = self.client.api_get(path)
 
             items = feed.get("items") or []
             new_on_page = 0
@@ -185,83 +188,51 @@ class InstagramScraper:
     # Highlights and stories
     # ------------------------------------------------------------------ #
 
-    def get_highlight_ids(self, user_id: str, username: str) -> List[Dict[str, Any]]:
-        """Return [{"id": "highlight:123", "title": ...}] via API, else by parsing the profile page."""
-        try:
-            data = self.client.api_get(f"/api/v1/highlights/{user_id}/highlights_tray/")
-            tray = data.get("tray") or []
-            return [{"id": str(h.get("id")), "title": h.get("title", ""),
-                     "media_count": h.get("media_count", 0)} for h in tray if h.get("id")]
-        except InstagramError as e:
-            self.log(f"  highlights tray API failed ({e}), parsing the profile page instead")
-
-        html = self.client.page_html(f"https://www.instagram.com/{username}/")
-        ids = dict.fromkeys(re.findall(r"/stories/highlights/(\d+)/", html))
-        return [{"id": f"highlight:{i}", "title": "", "media_count": 0} for i in ids]
+    def get_highlight_ids(self, user_id: str) -> List[Dict[str, Any]]:
+        """Return [{"id": "highlight:123", "title": ..., "media_count": ...}] from the profile's tray."""
+        data = self.client.api_get(f"/api/v1/highlights/{user_id}/highlights_tray/")
+        tray = data.get("tray") or []
+        if data.get("has_fetched_all_remaining_highlights") is False:
+            self.log(f"  ⚠ Instagram returned only the first {len(tray)} highlights")
+        return [{"id": str(h.get("id")), "title": h.get("title", ""),
+                 "media_count": h.get("media_count", 0)} for h in tray if h.get("id")]
 
     def get_reels_media(self, reel_ids: List[str]) -> Dict[str, List[Dict[str, Any]]]:
-        """Fetch items for several reels (highlights or a user's story) in batches."""
+        """Fetch the items of several highlights in batches of 10."""
         result: Dict[str, List[Dict[str, Any]]] = {}
         for i in range(0, len(reel_ids), 10):
             if self.should_stop():
                 break
             batch = reel_ids[i:i + 10]
-            query = "&".join(f"reel_ids={rid}" for rid in batch)
+            query = "&".join(f"reel_ids={quote(rid, safe=':')}" for rid in batch)
             data = self.client.api_get(f"/api/v1/feed/reels_media/?{query}")
-            reels = data.get("reels") or {}
-            if not reels and data.get("reels_media"):
-                reels = {str(r.get("id")): r for r in data["reels_media"]}
-            for rid, reel in reels.items():
+            for rid, reel in (data.get("reels") or {}).items():
                 result[str(rid)] = reel.get("items") or []
         return result
 
-    def _highlight_items_from_html(self, highlight_id: str) -> List[Dict[str, Any]]:
-        """Original method: parse the highlight page's embedded JSON."""
-        numeric = highlight_id.split(":")[-1]
-        html = self.client.page_html(f"https://www.instagram.com/stories/highlights/{numeric}/")
-        content_len = re.findall(
-            r'<script type="application\/json"  data-content-len="(.*)" data-sjs>.*require.*'
-            r'xdt_api__v1__feed__reels_media__connection', html)[0]
-        content = re.findall(r'data-content-len="' + content_len + r'" data-sjs>(.{' + content_len + r'})', html)[0]
-        data = json.loads(content)
-        connection = (data.get("require", {})[0][3][0].get("__bbox", {}).get("require", {})[0][3][1]
-                      .get("__bbox", {}).get("result").get("data", {})
-                      .get("xdt_api__v1__feed__reels_media__connection", {}))
-        return (connection.get("edges", [])[0].get("node", {}) or {}).get("items", [])
-
-    def scrape_highlights(self, user_id: str, username: str, opts: ScrapeOptions) -> List[MediaRef]:
-        highlights = self.get_highlight_ids(user_id, username)
+    def scrape_highlights(self, user_id: str, opts: ScrapeOptions) -> List[MediaRef]:
+        highlights = self.get_highlight_ids(user_id)
         self.log(f"⭐ {len(highlights)} highlights")
         if not highlights:
             return []
 
         ids = [h["id"] for h in highlights]
-        try:
-            reels = self.get_reels_media(ids)
-        except InstagramError as e:
-            self.log(f"  reels_media API failed ({e}), using highlight pages")
-            reels = {}
-
+        reels = self.get_reels_media(ids)
         refs: List[MediaRef] = []
         for hid in ids:
-            if self.should_stop():
-                break
             items = reels.get(hid)
             if items is None:
-                try:
-                    items = self._highlight_items_from_html(hid)
-                except Exception as e:
-                    self.log(f"  ⚠ highlight {hid}: {e}")
-                    continue
+                self.log(f"  ⚠ highlight {hid}: no items returned")
+                continue
             for item in items:
                 refs.extend(extract_media(item, "highlight", opts.include_video_covers,
                                           caption="", parent_id=hid))
         return refs
 
     def scrape_stories(self, user_id: str, opts: ScrapeOptions) -> List[MediaRef]:
-        reels = self.get_reels_media([user_id])
+        data = self.client.api_get(f"/api/v1/feed/user/{user_id}/story/")
         refs: List[MediaRef] = []
-        for item in reels.get(str(user_id), []):
+        for item in (data.get("reel") or {}).get("items") or []:
             refs.extend(extract_media(item, "story", opts.include_video_covers, caption=""))
         return refs
 
@@ -277,16 +248,18 @@ class InstagramScraper:
         self.feed_complete = False
         self.log(f"🔍 @{username}")
         user = self.get_profile(username)
-        user_id = str(user.get("id"))
-        posts_total = (user.get("edge_owner_to_timeline_media") or {}).get("count", 0)
+        user_id = str(user.get("pk"))
+        posts_total = int(user.get("media_count") or 0)
+        is_private = bool(user.get("is_private"))
         profile = {
             "id": user_id,
             "username": user.get("username", username),
             "full_name": user.get("full_name", ""),
-            "is_private": bool(user.get("is_private")),
-            "followed_by_viewer": bool(user.get("followed_by_viewer")),
+            "is_private": is_private,
+            # One extra call, only where it matters: a private profile is readable only if followed
+            "followed_by_viewer": self.is_followed(user_id) if is_private else False,
             "posts_count": posts_total,
-            "followers": (user.get("edge_followed_by") or {}).get("count", 0),
+            "followers": int(user.get("follower_count") or 0),
         }
         if profile["is_private"] and not profile["followed_by_viewer"]:
             self.log("⚠ Private profile not followed by this account: only public parts are reachable")
@@ -305,7 +278,7 @@ class InstagramScraper:
 
         if opts.include_highlights and not self.should_stop():
             try:
-                media.extend(self.scrape_highlights(user_id, username, opts))
+                media.extend(self.scrape_highlights(user_id, opts))
             except InstagramError as e:
                 errors.append(f"highlights: {e}")
                 self.log(f"✗ Highlights: {e}")

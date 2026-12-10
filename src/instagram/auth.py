@@ -1,7 +1,7 @@
 """
 Instagram session helpers.
 
-The browser work now lives in `client.InstagramClient`; this module keeps the old names
+The API work lives in `client.InstagramClient`; this module keeps the old names
 (`SessionManager`, `InstagramAuth`) for scripts such as example_usage.py.
 """
 
@@ -22,19 +22,19 @@ def mask_secret(value: str) -> str:
     return f"{value[:4]}…{value[-4:]}"
 
 
-def check_session(session_id: str, headless: bool = True) -> Dict[str, Any]:
+def check_session(session_id: str) -> Dict[str, Any]:
     """
-    Open a browser, verify the session and close it.
+    Ask Instagram which account the session belongs to.
 
     Returns {"valid": bool, "user_id": str, "error": str}.
     """
     try:
-        with InstagramClient(session_id, rate_limit_delay=0, headless=headless, log=lambda _m: None) as ig:
+        with InstagramClient(session_id, rate_limit_delay=0, max_retries=1, log=lambda _m: None) as ig:
             info = ig.check_session()
             return {"valid": True, "user_id": info.get("user_id", ""), "error": ""}
     except InstagramError as e:
         return {"valid": False, "user_id": "", "error": str(e)}
-    except Exception as e:  # browser not installed, network down, ...
+    except Exception as e:  # network down, ...
         return {"valid": False, "user_id": "", "error": f"{type(e).__name__}: {e}"}
 
 

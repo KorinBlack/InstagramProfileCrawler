@@ -2,7 +2,7 @@
 CLI module - Command-line interface for the application.
 
     instagram-crawler <username> [options]      one profile
-    instagram-crawler --batch users.txt         several profiles, one browser
+    instagram-crawler --batch users.txt         several profiles, one session
     instagram-crawler --job "My job"            a job saved from the GUI
     instagram-crawler gui                       open the web GUI
 
@@ -45,7 +45,6 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument("--engine", choices=["ollama", "llama.cpp", "strata"],
                         help="Visual AI engine (overrides VISUAL_AI_TYPE from .env)")
     parser.add_argument("--filter", action="store_true", help="Filter images using Visual AI")
-    parser.add_argument("--show-browser", action="store_true", help="Show the Chromium window")
 
     parser.add_argument("--verbose", "-v", action="store_true", help="Print the resolved settings")
     parser.add_argument("--quiet", "-q", action="store_true", help="Minimal output")
@@ -79,8 +78,6 @@ def cli_overrides(args: argparse.Namespace) -> Dict[str, Any]:
         o["engine"] = args.engine
     if args.filter:
         o["filter_enabled"] = True
-    if args.show_browser:
-        o["headless"] = False
     if args.account:
         o["account"] = args.account
     return o

@@ -8,7 +8,7 @@ Scrape posts, carousels and highlights, drop duplicates, let a **local** vision 
 then review everything in a clean web GUI and export a ZIP ready for training.
 
 ![Python](https://img.shields.io/badge/python-3.10+-3776AB?logo=python&logoColor=white)
-![Playwright](https://img.shields.io/badge/Playwright-Chromium-2EAD33?logo=playwright&logoColor=white)
+![Instagram app API](https://img.shields.io/badge/Instagram-Android%20app%20API-E4405F?logo=instagram&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/GUI-FastAPI-009688?logo=fastapi&logoColor=white)
 ![Local AI](https://img.shields.io/badge/AI-Ollama%20·%20llama.cpp%20·%20Strata-8A2BE2)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -30,8 +30,9 @@ then review everything in a clean web GUI and export a ZIP ready for training.
 
 **📥 Scraping that doesn't get you blocked**
 - Posts, carousels, story highlights, current stories and video covers
-- One real Chromium per run: every call carries the browser's cookies and fingerprint
-- Paced requests with jitter, exponential back-off on 429, host fallback
+- Talks to Instagram like its Android app, with the session of your web login
+- Original-resolution images (up to the uploaded size, e.g. 3024×4032)
+- Paced requests with jitter, exponential back-off on 429
 - Incremental runs: stops at the first posts it already knows
 
 </td>
@@ -77,7 +78,6 @@ python -m venv .venv
 source .venv/bin/activate        # Linux / macOS
 
 pip install -r requirements.txt  # same as: pip install -e ".[dev]"
-python -m playwright install chromium
 
 cp .env.example .env             # add your INSTAGRAM_SESSION_ID (or add the account from the GUI)
 
@@ -93,9 +93,6 @@ Prefer the terminal? `instagram-crawler some.profile` does the whole pipeline fo
 > `.venv\Scripts\`, Linux and macOS in `.venv/bin/`. If the repository sits on a disk shared by Windows and Linux
 > (dual boot), create one venv per system under different names, e.g. `.venv` on Linux and `venv` on Windows
 > (both are git-ignored).
->
-> On Linux distributions other than Ubuntu/Debian (Fedora, Arch…) `playwright install` warns that the OS is not
-> officially supported and downloads the Ubuntu build: on a desktop system it works as is.
 
 ## 🖥️ Web GUI
 
@@ -155,7 +152,7 @@ instagram-crawler username                          # one profile
 instagram-crawler username --max-posts 0 --stories  # all posts + current stories
 instagram-crawler username --generate-captions --engine strata
 instagram-crawler username --filter --all           # re-filter the whole dataset
-instagram-crawler --batch batch.txt                 # several profiles, one browser
+instagram-crawler --batch batch.txt                 # several profiles, one session
 instagram-crawler --job "Alpine landscapes"         # a job saved in the GUI
 instagram-crawler username -v                       # print resolved settings and their source
 ```
@@ -172,7 +169,6 @@ instagram-crawler username -v                       # print resolved settings an
 | `--engine ollama\|llama.cpp\|strata` | Visual AI engine |
 | `--account ID` | Account saved in the GUI |
 | `--job NAME` | Run a job saved in the GUI |
-| `--show-browser` | Show the Chromium window |
 
 ## ⚙️ Configuration
 
@@ -230,13 +226,16 @@ Log in to instagram.com in your browser, open the developer tools → *Applicati
  scrape ─▶ download ─▶ dedupe ─▶ filter (AI) ─▶ optimize ─▶ caption (AI)
 ```
 
-- **One browser per run.** One Chromium and one page serve every profile of the job. Every API call is a `fetch()` made from
-  inside the instagram.com page, so it carries the browser's cookies, headers and TLS fingerprint (requests made outside
-  the browser get 429s quickly).
-- **Everything, page by page.** All posts (`max_posts` 0 = all), carousels, story highlights (batched API calls, with the
-  original HTML parsing kept as a fallback), and optionally current stories and video cover frames.
-- **Paced.** Calls are spaced by `rate_limit_delay` with ±30% jitter; on 429 it backs off exponentially, and if one API
-  host fails it switches to the other.
+- **The Android app's API.** Instagram's website now runs on GraphQL persisted queries whose ids change every few weeks;
+  the Android app still uses the REST API on `i.instagram.com`. Endpoints, app id and version come from the official APK
+  (see `src/instagram/client.py`). Your web `sessionid` becomes the app's `Authorization: Bearer IGT:2:…` header, each
+  account always presents the same device, and the headers Instagram sets in its answers are sent back like the app does.
+- **Full size.** The device in the User-Agent has a 4K screen, so Instagram offers the original upload instead of a
+  1080 px copy.
+- **Everything, page by page.** All posts (`max_posts` 0 = all), carousels, story highlights (batched calls), and
+  optionally current stories and video cover frames. A public profile of 50 posts and 8 highlights takes about 10 calls.
+- **Paced.** Calls are spaced by `rate_limit_delay` with ±30% jitter; on 429 or "please wait" it backs off
+  exponentially. If Instagram asks for a security check, the run stops and tells you to complete it in the app.
 - **Cheap repeat runs.** Files are named by media id, so images already on disk are skipped. Once a profile has been
   downloaded in full, later runs stop paging at the first known posts.
 - **Nothing is deleted.** Duplicates and filtered images move to `<profile>/_rejected/` with the reason in `reasons.json`.
@@ -279,7 +278,7 @@ src/
 ├── pipeline.py         # scrape → download → dedupe → filter → optimize → caption
 ├── settings.py         # setting schema and job → global → .env → default resolution
 ├── store.py            # jobs, runs, accounts (JSON files under data/)
-├── instagram/          # Playwright client, auth, scraper, models
+├── instagram/          # app-API client, auth, scraper, models
 ├── images/             # downloader, optimizer, deduplicator
 ├── filtering/          # Visual AI engines (Ollama, llama.cpp, Strata)
 ├── web/                # FastAPI app, run queue, static frontend (no build step)
@@ -291,6 +290,7 @@ src/
 
 ```bash
 pip install -r requirements.txt   # editable install + dev tools
+python -m playwright install chromium   # only for the GUI tests in tests/test_gui_browser.py (skipped without it)
 pytest                    # tests
 black src/ tests/         # format
 ruff check src/ tests/    # lint
@@ -322,7 +322,7 @@ MIT — see [LICENSE](LICENSE).
 
 ## 🙏 Acknowledgments
 
-[Playwright](https://playwright.dev/) · [Ollama](https://ollama.com) · [llama.cpp](https://github.com/ggml-org/llama.cpp) ·
+[Ollama](https://ollama.com) · [llama.cpp](https://github.com/ggml-org/llama.cpp) ·
 [FastAPI](https://fastapi.tiangolo.com/) · [Pillow](https://pillow.readthedocs.io/) · [Rich](https://rich.readthedocs.io/)
 
 <div align="center"><sub>Made with ❤️ for AI researchers and creators. Screenshots use demo data and generated placeholder images.</sub></div>
