@@ -260,11 +260,13 @@ async function route() {
 
   const { path, query } = currentPath();
   renderNav(path);
-  const view = $("#view");
   for (const [re, fn] of ROUTES) {
     const m = path.match(re);
     if (m) {
-      view.innerHTML = "";
+      // Every view attaches its listeners to #view: give each one a fresh, empty element, otherwise the
+      // listeners of the views visited before stay alive and react to clicks here too.
+      const view = $("#view").cloneNode(false);
+      $("#view").replaceWith(view);
       $("#sheet").scrollTop = 0;
       try {
         const cleanup = await fn(m, query);
