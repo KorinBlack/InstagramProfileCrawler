@@ -1,0 +1,4 @@
+# Dependencies are declared in pyproject.toml: this file just installs the project from there,
+# editable and with the dev tools, so the two can never drift apart.
+# Same as: pip install -e ".[dev]"   (run it from the repository root)
+-e .[dev]

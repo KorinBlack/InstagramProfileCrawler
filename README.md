@@ -72,11 +72,11 @@ then review everything in a clean web GUI and export a ZIP ready for training.
 git clone https://github.com/KorinBlack/InstagramProfileCrawler.git
 cd InstagramProfileCrawler
 
-python -m venv venv
-venv\Scripts\Activate.ps1        # Windows
-source venv/bin/activate         # Linux / macOS
+python -m venv .venv
+.venv\Scripts\Activate.ps1       # Windows (PowerShell)
+source .venv/bin/activate        # Linux / macOS
 
-pip install -e ".[dev]"
+pip install -r requirements.txt  # same as: pip install -e ".[dev]"
 python -m playwright install chromium
 
 cp .env.example .env             # add your INSTAGRAM_SESSION_ID (or add the account from the GUI)
@@ -88,6 +88,14 @@ Prefer the terminal? `instagram-crawler some.profile` does the whole pipeline fo
 
 > **Requirements:** Python 3.10+. For filtering and captions, a local vision model served by
 > [Ollama](https://ollama.com), llama.cpp (`llama-server` with `--mmproj`) or Strata.
+
+> **One venv per OS.** A virtual environment only works on the system that created it: Windows puts the interpreter in
+> `.venv\Scripts\`, Linux and macOS in `.venv/bin/`. If the repository sits on a disk shared by Windows and Linux
+> (dual boot), create one venv per system under different names, e.g. `.venv` on Linux and `venv` on Windows
+> (both are git-ignored).
+>
+> On Linux distributions other than Ubuntu/Debian (Fedora, Arch…) `playwright install` warns that the OS is not
+> officially supported and downloads the Ubuntu build: on a desktop system it works as is.
 
 ## 🖥️ Web GUI
 
@@ -282,7 +290,7 @@ src/
 ## 🛠️ Development
 
 ```bash
-pip install -e ".[dev]"
+pip install -r requirements.txt   # editable install + dev tools
 pytest                    # tests
 black src/ tests/         # format
 ruff check src/ tests/    # lint
