@@ -1121,7 +1121,7 @@ async function viewAccounts() {
         <td class="end" data-state>${statusOf(a)}${a.checked_at ? `<span class="sub">${fmtDate(a.checked_at)}</span>` : ""}</td>
         <td class="num hide-phone">${usedBy(a)}</td>
         <td class="actions"><button class="link-btn" data-act="check">Verifica</button>
-          ${a.readonly ? "" : `&nbsp;&nbsp;<button class="link-btn" data-act="edit">Modifica</button>&nbsp;&nbsp;<button class="link-btn danger" data-act="delete">Elimina</button>`}</td>
+          ${a.readonly ? "" : `&nbsp;&nbsp;<button class="link-btn" data-act="edit">Modifica</button>&nbsp;&nbsp;<button class="link-btn" data-act="reset-device" title="Il prossimo avvio si presenta come un telefono nuovo">Rigenera dispositivo</button>&nbsp;&nbsp;<button class="link-btn danger" data-act="delete">Elimina</button>`}</td>
       </tr>`).join("")}</tbody></table></div>` : `
     <div class="empty"><p>Nessuna sessione. Aggiungi un account oppure imposta INSTAGRAM_SESSION_ID nel file .env.</p></div>`}`;
 
@@ -1163,6 +1163,15 @@ async function viewAccounts() {
             toast("Account aggiornato"); route();
           } catch (err) { toast(err.message, true); }
         }, { once: true });
+      } else if (act === "reset-device") {
+        const ok = await confirmDialog({
+          title: `Rigenerare il dispositivo di “${acc.label}”?`,
+          body: "Il prossimo avvio si presenterà a Instagram come un telefono nuovo, con id e MID diversi. La sessione resta questa. Utile se Instagram ha disconnesso l'account giudicando l'accesso sospetto.",
+          confirm: "Rigenera",
+        });
+        if (!ok) return;
+        const r = await api(`/accounts/${acc.id}/reset-device`, { method: "POST" });
+        toast(r.had_state ? "Dispositivo rigenerato" : "Nessuno stato da rigenerare: era già nuovo");
       } else if (act === "delete") {
         const ok = await confirmDialog({
           title: `Eliminare “${acc.label}”?`,

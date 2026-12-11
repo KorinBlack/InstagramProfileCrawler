@@ -205,6 +205,13 @@ def create_app(data_dir: str = "data", allowed_hosts: Optional[set] = None) -> F
         store.delete_account(account_id)
         return {"ok": True}
 
+    @app.post("/api/accounts/{account_id}/reset-device")
+    def reset_account_device(account_id: str):
+        try:
+            return {"ok": True, "had_state": store.reset_ig_device(account_id)}
+        except KeyError:
+            not_found("Account")
+
     @app.post("/api/accounts/{account_id}/check")
     def check_account(account_id: str):
         account = store.account(account_id)
@@ -212,7 +219,7 @@ def create_app(data_dir: str = "data", allowed_hosts: Optional[set] = None) -> F
             not_found("Account")
         if runner.current:
             raise HTTPException(409, "Un'esecuzione è in corso: riprova quando finisce")
-        result = check_session(account["session_id"])
+        result = check_session(account["session_id"], state_file=store.ig_state_path)
         if account_id != ENV_ACCOUNT_ID:
             store.mark_account(account_id, result["valid"], result["user_id"])
         return result

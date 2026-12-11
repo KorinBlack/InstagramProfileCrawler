@@ -32,7 +32,7 @@ then review everything in a clean web GUI and export a ZIP ready for training.
 - Posts, carousels, story highlights, current stories and video covers
 - Talks to Instagram like its Android app, with the session of your web login
 - Original-resolution images (up to the uploaded size, e.g. 3024×4032)
-- Paced requests with jitter, exponential back-off on 429
+- A human rhythm: irregular pauses, breaks, a pause between profiles; exponential back-off on 429
 - Incremental runs: stops at the first posts it already knows
 
 </td>
@@ -167,6 +167,7 @@ instagram-crawler username -v                       # print resolved settings an
 | `--deduplicate`, `--optimize`, `--filter`, `--generate-captions` | Processing steps |
 | `--caption-format text\|json\|pairs` | `.txt` sidecar (kohya, ai-toolkit), `.json`, or `.json` with a negative prompt |
 | `--engine ollama\|llama.cpp\|strata` | Visual AI engine |
+| `--pace umano\|prudente\|rapido` | Request rhythm (see below) |
 | `--account ID` | Account saved in the GUI |
 | `--job NAME` | Run a job saved in the GUI |
 
@@ -200,7 +201,8 @@ VISUAL_AI_LLAMA_API_KEY=
 VISUAL_AI_STRATA_API_KEY=
 
 OUTPUT_DIR=./dataset
-RATE_LIMIT_DELAY=1.5
+PACE=umano                 # umano, prudente or rapido
+RATE_LIMIT_DELAY=1.5       # minimum gap between calls (s)
 IMAGE_QUALITY=95
 
 GENERATE_CAPTIONS=true
@@ -228,17 +230,37 @@ Log in to instagram.com in your browser, open the developer tools → *Applicati
 
 - **The Android app's API.** Instagram's website now runs on GraphQL persisted queries whose ids change every few weeks;
   the Android app still uses the REST API on `i.instagram.com`. Endpoints, app id and version come from the official APK
-  (see `src/instagram/client.py`). Your web `sessionid` becomes the app's `Authorization: Bearer IGT:2:…` header, each
-  account always presents the same device, and the headers Instagram sets in its answers are sent back like the app does.
+  (see `src/instagram/client.py`). Your web `sessionid` becomes the app's `Authorization: Bearer IGT:2:…` header. See *Looking like the app* below.
 - **Full size.** The device in the User-Agent has a 4K screen, so Instagram offers the original upload instead of a
   1080 px copy.
 - **Everything, page by page.** All posts (`max_posts` 0 = all), carousels, story highlights (batched calls), and
   optionally current stories and video cover frames. A public profile of 50 posts and 8 highlights takes about 10 calls.
-- **Paced.** Calls are spaced by `rate_limit_delay` with ±30% jitter; on 429 or "please wait" it backs off
-  exponentially. If Instagram asks for a security check, the run stops and tells you to complete it in the app.
+- **A human rhythm.** A person does not call the API every 1.5 s for ten minutes. With `pace` = `umano` (default) the
+  gap before each call is a few seconds and irregular (log-normal), now and then much longer, with a 1-3 minute break
+  every 25-45 calls, 20-90 s between profiles and 2 images downloaded at a time. `prudente` is slower in every way and
+  downloads one image at a time; `rapido` is the old fixed rhythm (`rate_limit_delay` ±30%). `rate_limit_delay` is
+  always the minimum gap. On 429 or "please wait" it backs off exponentially; if Instagram asks for a security check,
+  the run stops and tells you to complete it in the app.
 - **Cheap repeat runs.** Files are named by media id, so images already on disk are skipped. Once a profile has been
   downloaded in full, later runs stop paging at the first known posts.
 - **Nothing is deleted.** Duplicates and filtered images move to `<profile>/_rejected/` with the reason in `reasons.json`.
+
+### Looking like the app
+
+The point is not to hide — it is to be an ordinary client, because an account that suddenly behaves unlike any phone
+gets logged out (`logout_reason 8`) or asked for a security check.
+
+| What | Detail |
+|---|---|
+| Headers | The ones the app sends on every request: `X-IG-App-ID`, capabilities, bandwidth counters, `X-MID`, `X-IG-WWW-Claim`, Bloks version and flags, Pigeon session, Tigon transport, zero-rating, `IG-U-*` region cookies |
+| Device | One stable identity per account, derived from its user id (device id, family id, Android id, MID), so the same account is always the same phone |
+| Locale and time | The app's language is `it_IT`, the startup country `IT`, the timezone the computer's — like a phone in your house |
+| Answers | What Instagram sets in its replies (`ig-set-*`) is reused on the next request and kept between runs in `data/ig_state.json` (removed with the account), so the phone never looks freshly installed |
+| Rhythm | See *A human rhythm* below: irregular pauses, breaks, fewer parallel downloads |
+
+If Instagram logs the account out anyway, **Account Instagram → Rigenera dispositivo** makes the next run look like a
+brand-new phone (new ids and MID) while keeping the session; then log in again in the browser, paste the new
+`sessionid` and use `pace` = `prudente` for a while.
 
 ### Output
 

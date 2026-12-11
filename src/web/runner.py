@@ -153,7 +153,8 @@ class Runner:
         try:
             session_id = self.store.session_for(run["settings"]["account"])
             ctx = pipeline.RunContext(log=log, cancel=cancel, progress=progress)
-            result = pipeline.run(run["settings"], run["usernames"], session_id, ctx)
+            result = pipeline.run(run["settings"], run["usernames"], session_id, ctx,
+                                  state_file=self.store.ig_state_path)
             run.update({"status": result["status"], "result": result["profiles"], "error": result["error"]})
         except Exception as e:
             log(traceback.format_exc())

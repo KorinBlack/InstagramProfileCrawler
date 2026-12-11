@@ -62,6 +62,20 @@ class TestSession:
         assert device_headers("1")["X-IG-Device-ID"] != device_headers("2")["X-IG-Device-ID"]
         assert device_headers("1")["X-IG-Android-ID"].startswith("android-")
 
+    def test_device_ids_and_mid_have_the_shape_of_a_phone(self):
+        import re
+        d = device_headers("1234567")
+        assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+                            d["X-IG-Device-ID"])
+        assert re.fullmatch(r"[0-9a-f-]{36}", d["X-IG-Family-Device-ID"])
+        assert re.fullmatch(r"X[0-9a-f]{39}", d["X-MID"])
+
+    def test_user_agent_looks_like_the_italian_app(self):
+        from src.instagram.client import user_agent
+        ua = user_agent()
+        assert ua.startswith("Instagram 458.0.0.58.163 Android")
+        assert "2160x3840" in ua and "; it_IT; " in ua and "Sony; G8141" in ua
+
 
 class TestApiGet:
     def test_sends_the_app_headers(self, replies):
@@ -75,6 +89,18 @@ class TestApiGet:
         assert sent["headers"]["User-Agent"].startswith(f"Instagram {client_mod.APP_VERSION} Android")
         assert sent["headers"]["Authorization"] == bearer_token(SESSION)
         assert sent["headers"]["IG-U-DS-USER-ID"] == "1234567"
+        # the headers a real app always sends
+        for name, value in {"X-MID": None, "X-IG-WWW-Claim": "0", "X-Bloks-Version-Id": None,
+                            "X-IG-Nav-Chain": None, "X-IG-App-Locale": "it_IT",
+                            "X-IG-App-Startup-Country": "IT", "X-FB-HTTP-Engine": "Tigon/MNS/TCP",
+                            "X-IG-Bandwidth-Speed-KBPS": "-1.000", "X-Pigeon-Session-Id": None,
+                            "IG-U-RUR": None, "IG-U-SHBID": None, "X-FB-Client-IP": "True"}.items():
+            assert name in sent["headers"], name
+            if value is not None:
+                assert sent["headers"][name] == value
+        assert sent["headers"]["X-Pigeon-Session-Id"].startswith("UFS-")
+        assert sent["headers"]["Accept-Language"].startswith("it-IT")
+        assert str(int(sent["headers"]["X-IG-Timezone-Offset"])) == sent["headers"]["X-IG-Timezone-Offset"]
 
     def test_echoes_ig_set_headers(self, replies):
         queue, seen = replies
@@ -117,3 +143,61 @@ class TestApiGet:
         replies[0].extend(FakeResponse(500, "") for _ in range(3))
         with make_client(max_retries=2) as ig, pytest.raises(InstagramError, match="after 2 retries"):
             ig.api_get("/api/v1/feed/user/1/")
+
+
+class TestDeviceState:
+    def _first_run(self, replies, state):
+        queue, seen = replies
+        queue += [FakeResponse(200, {"status": "ok"}, {"ig-set-x-mid": "mid1", "ig-set-ig-u-rur": "rur1",
+                                                       "ig-set-authorization": "Bearer IGT:2:refreshed",
+                                                       "x-ig-set-www-claim": "hmac.claim"})]
+        with make_client(state_file=state) as ig:
+            ig.api_get("/api/v1/a/")
+        return seen
+
+    def test_what_instagram_set_is_reused_on_the_next_run(self, replies, tmp_path):
+        state = tmp_path / "ig_state.json"
+        seen = self._first_run(replies, state)
+        assert seen[0]["headers"]["X-IG-WWW-Claim"] == "0"  # fresh install
+        replies[0].append(FakeResponse(200, {"status": "ok"}))
+        with make_client(state_file=state) as ig:
+            ig.api_get("/api/v1/b/")
+        sent = {k.lower(): v for k, v in seen[1]["headers"].items()}
+        assert sent["x-mid"] == "mid1" and sent["ig-u-rur"] == "rur1"
+        assert sent["authorization"] == "Bearer IGT:2:refreshed"
+        assert sent["x-ig-www-claim"] == "hmac.claim"
+
+    def test_a_new_login_keeps_the_device_but_not_the_old_session(self, replies, tmp_path):
+        state = tmp_path / "ig_state.json"
+        seen = self._first_run(replies, state)
+        replies[0].append(FakeResponse(200, {"status": "ok"}))
+        other_login = "1234567%3AnEwSeSsIoN%3A12%3AAYz"
+        with InstagramClient(other_login, rate_limit_delay=0, log=lambda m: None, state_file=state) as ig:
+            ig.api_get("/api/v1/b/")
+        sent = {k.lower(): v for k, v in seen[1]["headers"].items()}
+        assert sent["x-mid"] == "mid1"
+        assert sent["authorization"] == bearer_token(other_login)
+        assert sent["ig-u-rur"] != "rur1" and sent["ig-u-rur"].startswith("RVA,")  # back to the canned value
+
+    def test_resetting_the_device_keeps_the_session_but_new_ids(self, replies, tmp_path):
+        from src.store import Store
+        store = Store(str(tmp_path))
+        account = store.save_account({"label": "a", "session_id": SESSION})
+        self._first_run(replies, store.ig_state_path)
+        assert store.reset_ig_device(account["id"]) is True
+        assert store.reset_ig_device(account["id"]) is False  # already clean
+        assert store.session_for(account["id"]) == SESSION
+        replies[0].append(FakeResponse(200, {"status": "ok"}))
+        with make_client(state_file=store.ig_state_path) as ig:
+            ig.api_get("/api/v1/b/")
+        sent = {k.lower(): v for k, v in replies[1][-1]["headers"].items()}
+        assert sent["x-mid"] != "mid1" and sent["x-mid"].startswith("X")  # freshly derived device
+
+    def test_deleting_the_account_forgets_its_token(self, replies, tmp_path):
+        from src.store import Store
+        store = Store(str(tmp_path))
+        account = store.save_account({"label": "a", "session_id": SESSION})
+        self._first_run(replies, store.ig_state_path)
+        assert "1234567" in json.loads(store.ig_state_path.read_text())
+        store.delete_account(account["id"])
+        assert "1234567" not in json.loads(store.ig_state_path.read_text())

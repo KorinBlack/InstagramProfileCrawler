@@ -5,6 +5,7 @@ Plain JSON files under data/ (git-ignored), so they are easy to read, back up an
 
     data/global.json          global setting overrides
     data/accounts.json        saved Instagram sessions (secrets: never sent back to the browser)
+    data/ig_state.json        per Instagram user: what the app API asked the "phone" to remember (secrets)
     data/jobs/<id>.json       a job: profiles + its own overrides
     data/runs/<id>.json       one execution of a job: status, summary
     data/runs/<id>.log        its log
@@ -17,6 +18,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import unquote
 
 from dotenv import load_dotenv
 
@@ -153,7 +155,37 @@ class Store:
 
     def delete_account(self, account_id: str) -> None:
         with self._lock:
+            gone = next((a for a in self._accounts() if a["id"] == account_id), None)
             write_json(self.root / "accounts.json", [a for a in self._accounts() if a["id"] != account_id])
+            if gone:
+                self._forget_ig_state(gone.get("session_id", ""))
+
+    @property
+    def ig_state_path(self) -> Path:
+        return self.root / "ig_state.json"
+
+    def _forget_ig_state(self, session_id: str) -> None:
+        """Removing an account removes its stored token too, unless another account is the same user."""
+        user_id = unquote(session_id or "").split(":", 1)[0]
+        still_used = any(unquote(a.get("session_id", "")).split(":", 1)[0] == user_id for a in self.accounts())
+        states = read_json(self.ig_state_path, {})
+        if user_id and not still_used and user_id in states:
+            del states[user_id]
+            write_json(self.ig_state_path, states)
+
+    def reset_ig_device(self, account_id: str) -> bool:
+        """Make the next run look like a brand-new phone for this account (the session stays)."""
+        account = self.account(account_id)
+        if account is None:
+            raise KeyError(account_id)
+        user_id = unquote(account.get("session_id", "")).split(":", 1)[0]
+        with self._lock:
+            states = read_json(self.ig_state_path, {})
+            if user_id and user_id in states:
+                del states[user_id]
+                write_json(self.ig_state_path, states)
+                return True
+        return False
 
     def session_for(self, account_id: str) -> str:
         if account_id:

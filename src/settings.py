@@ -61,8 +61,13 @@ FIELDS: List[Field] = [
           "Scarica il fotogramma di copertina di video e reel."),
     Field("incremental", "bool", True, "instagram", "Passate incrementali",
           "Se un profilo è già stato scaricato per intero, si ferma ai primi post già noti."),
-    Field("rate_limit_delay", "float", 1.5, "instagram", "Pausa tra richieste (s)",
-          "Media con ±30% di variazione. Valori bassi aumentano il rischio di blocchi temporanei.",
+    Field("pace", "choice", "umano", "instagram", "Ritmo",
+          "umano = pause irregolari di qualche secondo, ogni tanto una distrazione, una pausa lunga ogni 25-45 "
+          "richieste, 20-90 s tra un profilo e l'altro, 2 download alla volta. prudente = tutto più lento, "
+          "1 download alla volta. rapido = il vecchio ritmo fisso, più a rischio di blocchi.",
+          env="PACE", choices=("umano", "prudente", "rapido")),
+    Field("rate_limit_delay", "float", 1.5, "instagram", "Pausa minima tra richieste (s)",
+          "Con ritmo rapido è la pausa (±30%); con umano e prudente è il minimo sotto cui non si scende.",
           env="RATE_LIMIT_DELAY", min=0, max=60),
     Field("output_dir", "str", "./dataset", "instagram", "Cartella dataset",
           "Ogni profilo finisce in una sottocartella con il suo nome.", env="OUTPUT_DIR"),

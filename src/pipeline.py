@@ -14,13 +14,15 @@ Nothing is deleted: rejected images can be restored from the GUI.
 
 import json
 import os
+import random
 import shutil
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import requests
 from PIL import Image
@@ -28,6 +30,7 @@ from PIL import Image
 from .filtering.visual_ai import VisualAI
 from .images.deduplicator import ImageDeduplicator
 from .images.optimizer import ImageOptimizer
+from .instagram import pacing
 from .instagram.client import DEFAULT_USER_AGENT, InstagramClient, InstagramError, SessionInvalid
 from .instagram.scraper import InstagramScraper, MediaRef, ScrapeOptions
 from .settings import engine_api_key, engine_endpoint
@@ -172,10 +175,12 @@ class RunContext:
 # Steps
 # ---------------------------------------------------------------------- #
 
-def _download_one(session: requests.Session, ref: MediaRef, directory: Path) -> str:
+def _download_one(session: requests.Session, ref: MediaRef, directory: Path, gap: Tuple[float, float] = (0, 0)) -> str:
     target = directory / ref.filename
     if target.exists() or (directory / REJECTED_DIR / ref.filename).exists():
         return "exists"
+    if gap[1] > 0:
+        time.sleep(random.uniform(*gap))
     response = session.get(ref.url, timeout=30)
     response.raise_for_status()
     tmp = target.with_suffix(".part")
@@ -190,15 +195,19 @@ def _download_one(session: requests.Session, ref: MediaRef, directory: Path) -> 
     return "new"
 
 
-def download(refs: List[MediaRef], directory: Path, ctx: RunContext, workers: int = 4) -> Dict[str, List[str]]:
-    """Download images in parallel. Returns {"new": [...], "exists": [...], "failed": [...]} filenames."""
+def download(refs: List[MediaRef], directory: Path, ctx: RunContext, workers: int = 4,
+             gap: Tuple[float, float] = (0, 0)) -> Dict[str, List[str]]:
+    """
+    Download images, `workers` at a time with a random `gap` (seconds) before each one.
+    Returns {"new": [...], "exists": [...], "failed": [...]} filenames.
+    """
     directory.mkdir(parents=True, exist_ok=True)
     session = requests.Session()
     session.headers.update({"User-Agent": DEFAULT_USER_AGENT, "Referer": "https://www.instagram.com/"})
     result: Dict[str, List[str]] = {"new": [], "exists": [], "failed": []}
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(_download_one, session, ref, directory): ref for ref in refs}
+        futures = {pool.submit(_download_one, session, ref, directory, gap): ref for ref in refs}
         for done, future in enumerate(as_completed(futures), 1):
             ref = futures[future]
             if ctx.stopped():
@@ -334,7 +343,8 @@ def process_profile(scraper: InstagramScraper, username: str, settings: Dict[str
     })
 
     ctx.log(f"📥 {len(refs)} immagini trovate, download in corso...")
-    dl = download(refs, directory, ctx)
+    pace = pacing.preset(settings.get("pace", pacing.DEFAULT_PACE))
+    dl = download(refs, directory, ctx, workers=pace["download_workers"], gap=pace["download_gap"])
     ctx.log(f"  {len(dl['new'])} nuove, {len(dl['exists'])} già presenti, {len(dl['failed'])} fallite")
 
     duplicates: List[str] = []
@@ -386,7 +396,7 @@ def process_profile(scraper: InstagramScraper, username: str, settings: Dict[str
 
 
 def run(settings: Dict[str, Any], usernames: List[str], session_id: str,
-        ctx: Optional[RunContext] = None) -> Dict[str, Any]:
+        ctx: Optional[RunContext] = None, state_file: Optional[Path] = None) -> Dict[str, Any]:
     """
     Run the whole pipeline for a list of usernames with one API session.
 
@@ -409,6 +419,8 @@ def run(settings: Dict[str, Any], usernames: List[str], session_id: str,
     try:
         with InstagramClient(session_id,
                              rate_limit_delay=settings["rate_limit_delay"],
+                             pace=settings.get("pace", pacing.DEFAULT_PACE),
+                             state_file=state_file,
                              log=ctx.log,
                              should_stop=ctx.stopped) as ig:
             ctx.log("🔐 Verifica sessione Instagram...")
@@ -417,6 +429,9 @@ def run(settings: Dict[str, Any], usernames: List[str], session_id: str,
 
             for index, username in enumerate(usernames, 1):
                 ctx.check()
+                if index > 1:
+                    ig.pacer.between_profiles()
+                    ctx.check()
                 ctx.log(f"\n━━ [{index}/{len(usernames)}] @{username}")
                 ctx.progress({"stage": "profile", "username": username, "index": index, "count": len(usernames)})
                 try:

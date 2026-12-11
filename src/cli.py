@@ -45,6 +45,8 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument("--engine", choices=["ollama", "llama.cpp", "strata"],
                         help="Visual AI engine (overrides VISUAL_AI_TYPE from .env)")
     parser.add_argument("--filter", action="store_true", help="Filter images using Visual AI")
+    parser.add_argument("--pace", choices=["umano", "prudente", "rapido"],
+                        help="Request rhythm: human-like (default), slower, or the old fixed rhythm")
 
     parser.add_argument("--verbose", "-v", action="store_true", help="Print the resolved settings")
     parser.add_argument("--quiet", "-q", action="store_true", help="Minimal output")
@@ -78,6 +80,8 @@ def cli_overrides(args: argparse.Namespace) -> Dict[str, Any]:
         o["engine"] = args.engine
     if args.filter:
         o["filter_enabled"] = True
+    if args.pace:
+        o["pace"] = args.pace
     if args.account:
         o["account"] = args.account
     return o
@@ -146,7 +150,8 @@ def main(argv: Optional[List[str]] = None) -> None:
                 print(f"  {key} = {item['value']!r}  ({item['source']})")
 
     log = (lambda _m: None) if args.quiet else print
-    result = pipeline.run(settings, usernames, session_id, pipeline.RunContext(log=log))
+    result = pipeline.run(settings, usernames, session_id, pipeline.RunContext(log=log),
+                          state_file=store.ig_state_path)
     print_summary(result)
     if result["status"] in ("failed", "cancelled"):
         sys.exit(1)

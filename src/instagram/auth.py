@@ -22,14 +22,15 @@ def mask_secret(value: str) -> str:
     return f"{value[:4]}…{value[-4:]}"
 
 
-def check_session(session_id: str) -> Dict[str, Any]:
+def check_session(session_id: str, state_file=None) -> Dict[str, Any]:
     """
     Ask Instagram which account the session belongs to.
 
     Returns {"valid": bool, "user_id": str, "error": str}.
     """
     try:
-        with InstagramClient(session_id, rate_limit_delay=0, max_retries=1, log=lambda _m: None) as ig:
+        with InstagramClient(session_id, rate_limit_delay=0, max_retries=1, log=lambda _m: None,
+                             state_file=state_file) as ig:
             info = ig.check_session()
             return {"valid": True, "user_id": info.get("user_id", ""), "error": ""}
     except InstagramError as e:

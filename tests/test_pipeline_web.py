@@ -13,6 +13,7 @@ from PIL import Image
 from src import pipeline, settings as settings_mod
 from src.instagram.client import InstagramError
 from src.instagram.scraper import InstagramScraper, ScrapeOptions, extract_media
+from src.pipeline import read_json, write_json
 from src.store import Store, parse_usernames
 
 
@@ -262,7 +263,8 @@ def refs_for(*ids, source="post"):
 
 
 def run_settings(tmp_path, **overrides):
-    s = settings_mod.values(settings_mod.resolve({}, {"output_dir": str(tmp_path), **overrides}))
+    # "rapido": no human-like waits in tests (the pacing has its own tests)
+    s = settings_mod.values(settings_mod.resolve({}, {"output_dir": str(tmp_path), "pace": "rapido", **overrides}))
     return s
 
 
@@ -371,6 +373,15 @@ class TestWeb:
         assert client.get("/api/jobs", headers={"host": "evil.example"}).status_code == 403
         assert client.post("/api/jobs", json={"name": "x"}).status_code == 200
 
+    def test_reset_device_clears_the_stored_state(self, client):
+        account = client.post("/api/accounts", json={"label": "a", "session_id": "9%3Aabc"}).json()
+        store = client.app.state.store
+        write_json(store.ig_state_path, {"9": {"session_hash": "x", "headers": {"x-mid": "m"}}})
+        assert client.post(f"/api/accounts/{account['id']}/reset-device").json() == {"ok": True, "had_state": True}
+        assert "9" not in read_json(store.ig_state_path, {})
+        assert client.post("/api/accounts/nope/reset-device").status_code == 404
+        assert client.post(f"/api/accounts/{account['id']}/reset-device").json()["had_state"] is False
+
     def test_job_crud_and_sources(self, client, tmp_path):
         client.put("/api/settings", json={"overrides": {"max_posts": 30}})
         job = client.post("/api/jobs", json={"name": "Alpi", "usernames": "@a\nb",
@@ -413,7 +424,7 @@ class TestWeb:
     def test_run_job_end_to_end(self, client, monkeypatch):
         captured = {}
 
-        def fake_run(settings, usernames, session_id, ctx):
+        def fake_run(settings, usernames, session_id, ctx, state_file=None):
             captured.update(settings=settings, usernames=usernames, session=session_id)
             ctx.log("✓ fake run")
             print("printed by an inner module")
