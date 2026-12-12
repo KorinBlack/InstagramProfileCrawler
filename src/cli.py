@@ -7,11 +7,17 @@ CLI module - Command-line interface for the application.
     instagram-crawler gui                       open the web GUI
 
 Settings are resolved as in the GUI: command-line flags -> job -> global (GUI) -> .env -> default.
+
+With --json (for scripts and agents) stdout carries exactly one JSON object, the pipeline result:
+{"status": "ok" | "partial" | "failed" | "cancelled", "profiles": [...], "error": str}. Logs go to stderr.
+Exit codes: 0 ok/partial, 1 failed/cancelled run, 2 bad arguments or setup (job, account, session).
 """
 
 import argparse
+import contextlib
+import json
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NoReturn, Optional
 
 from . import pipeline
 from .settings import SECRET_KEYS, resolve, values
@@ -50,6 +56,8 @@ def create_parser() -> argparse.ArgumentParser:
 
     parser.add_argument("--verbose", "-v", action="store_true", help="Print the resolved settings")
     parser.add_argument("--quiet", "-q", action="store_true", help="Minimal output")
+    parser.add_argument("--json", action="store_true",
+                        help="Print the result as one JSON object on stdout; logs go to stderr")
     return parser
 
 
@@ -114,20 +122,38 @@ def main(argv: Optional[List[str]] = None) -> None:
     parser = create_parser()
     args = parser.parse_args(argv)
     store = Store(args.data_dir)
+    stdout = sys.stdout
+    # With --json stdout is reserved for the result object; everything meant for a person goes to stderr.
+    text = sys.stderr if args.json else sys.stdout
+
+    def emit(result: Dict[str, Any]) -> None:
+        stdout.write(json.dumps(result, indent=2) + "\n")
+        stdout.flush()
+
+    def fail(message: str) -> NoReturn:
+        if args.json:
+            emit({"status": "failed", "profiles": [], "error": message})
+            sys.exit(2)
+        parser.error(message)
 
     job_overrides: Dict[str, Any] = {}
     if args.job:
         try:
             job = store.find_job(args.job)
         except KeyError:
-            parser.error(f"job '{args.job}' not found in {args.data_dir}/jobs")
+            fail(f"job '{args.job}' not found in {args.data_dir}/jobs")
         usernames = job["usernames"]
         job_overrides = job.get("overrides", {})
     elif args.batch:
-        with open(args.batch, encoding="utf-8") as f:
-            usernames = parse_usernames(f.read())
+        try:
+            with open(args.batch, encoding="utf-8") as f:
+                usernames = parse_usernames(f.read())
+        except OSError as e:
+            fail(f"cannot read {args.batch}: {e.strerror or e}")
     elif args.username:
         usernames = parse_usernames(args.username)
+    elif args.json:
+        fail("nothing to do: give a username, --batch or --job")
     else:
         parser.print_help()
         return
@@ -137,22 +163,28 @@ def main(argv: Optional[List[str]] = None) -> None:
         settings = values(resolved)
         session_id = store.session_for(settings["account"])
     except ValueError as e:
-        parser.error(str(e))
+        fail(str(e))
 
     if not session_id:
-        parser.error("no Instagram session: set INSTAGRAM_SESSION_ID in .env or add an account in the GUI")
+        fail("no Instagram session: set INSTAGRAM_SESSION_ID in .env or add an account in the GUI")
 
     if args.verbose:
         for key, item in resolved.items():
             if key in SECRET_KEYS:
-                print(f"  {key} = {'<set>' if item['value'] else '<not set>'}  ({item['source']})")
+                print(f"  {key} = {'<set>' if item['value'] else '<not set>'}  ({item['source']})", file=text)
             elif key not in ("system_prompt", "caption_prompt", "negative_prompt"):
-                print(f"  {key} = {item['value']!r}  ({item['source']})")
+                print(f"  {key} = {item['value']!r}  ({item['source']})", file=text)
 
-    log = (lambda _m: None) if args.quiet else print
-    result = pipeline.run(settings, usernames, session_id, pipeline.RunContext(log=log),
-                          state_file=store.ig_state_path)
-    print_summary(result)
+    log = (lambda _m: None) if args.quiet else (lambda m: print(m, file=text, flush=True))
+    # Any stray print() from a library would corrupt the JSON on stdout.
+    guard = contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext()
+    with guard:
+        result = pipeline.run(settings, usernames, session_id, pipeline.RunContext(log=log),
+                              state_file=store.ig_state_path)
+    if args.json:
+        emit(result)
+    else:
+        print_summary(result)
     if result["status"] in ("failed", "cancelled"):
         sys.exit(1)
 

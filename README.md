@@ -155,6 +155,7 @@ instagram-crawler username --filter --all           # re-filter the whole datase
 instagram-crawler --batch batch.txt                 # several profiles, one session
 instagram-crawler --job "Alpine landscapes"         # a job saved in the GUI
 instagram-crawler username -v                       # print resolved settings and their source
+instagram-crawler username --json                   # machine-readable result (scripts, AI agents)
 ```
 
 | Option | Meaning |
@@ -170,6 +171,35 @@ instagram-crawler username -v                       # print resolved settings an
 | `--pace umano\|prudente\|rapido` | Request rhythm (see below) |
 | `--account ID` | Account saved in the GUI |
 | `--job NAME` | Run a job saved in the GUI |
+| `--json` | Print the result as one JSON object on stdout, logs on stderr |
+
+### 🤖 Scripts and AI agents
+
+With `--json`, stdout carries exactly one JSON object, even when the run cannot start, so a script or an AI agent can
+parse it without reading the log:
+
+```json
+{
+  "status": "partial",
+  "error": "",
+  "profiles": [
+    {"username": "some.profile", "status": "ok", "errors": [], "found": 36, "downloaded": 12, "existing": 24,
+     "failed": 0, "duplicates": 1, "rejected": 2, "optimized": 0, "captioned": 9, "caption_failed": 0,
+     "kept": 33, "dataset_captioned": 33, "path": "dataset/some.profile"},
+    {"username": "gone.profile", "status": "failed", "errors": ["..."]}
+  ]
+}
+```
+
+| Exit code | Meaning |
+|---|---|
+| `0` | `ok` or `partial` (some profiles failed, see `profiles[].errors`) |
+| `1` | `failed` or `cancelled` run (`error` says why, e.g. an expired session) |
+| `2` | Setup problem, with the reason in `error`: unknown job or account, no session, unreadable `--batch` file. A malformed command line (e.g. a wrong `--pace` value) also exits 2, but with argparse's message on stderr and nothing on stdout |
+
+The log still goes to stderr (`-q` silences it). Sessions never appear in the output. An agent should reuse jobs and
+accounts saved in the GUI (`--job`, `--account`) and keep the default `umano` pace or `prudente`: many runs in a row are
+exactly what gets an account logged out.
 
 ## ⚙️ Configuration
 
